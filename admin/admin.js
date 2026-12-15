@@ -2,6 +2,7 @@ const WORKER_BASE = 'https://eoulrimstudio-upload.eoulrimstudio.workers.dev';
 const SITE_BASE = 'https://www.eoulrimstudio.com';
 const REPO_RAW_BASE = 'https://raw.githubusercontent.com/shinhp3/eoulrimstudio-home/main';
 const AUTH_COOKIE = 'eoulrim_admin_auth';
+const ADMIN_PW_KEY = 'eoulrim_admin_pw';
 const AUTH_MAX_AGE = 30 * 24 * 60 * 60;
 const DRAFT_KEY = 'eoulrim_admin_new_item_draft';
 const YEAR_MIN = 2025;
@@ -58,6 +59,39 @@ function getCookie(name) {
 
 function setAuthCookie() {
   document.cookie = `${AUTH_COOKIE}=1; max-age=${AUTH_MAX_AGE}; path=/; SameSite=Lax`;
+}
+
+function clearAuthCookie() {
+  document.cookie = `${AUTH_COOKIE}=; max-age=0; path=/; SameSite=Lax`;
+}
+
+function readStoredAdminPassword() {
+  try {
+    return localStorage.getItem(ADMIN_PW_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function storeAdminPassword(password) {
+  localStorage.setItem(ADMIN_PW_KEY, password);
+}
+
+function clearStoredAdminPassword() {
+  localStorage.removeItem(ADMIN_PW_KEY);
+}
+
+function needsAdminPassword(path, method) {
+  const verb = String(method || 'GET').toUpperCase();
+  if (path === '/portfolio' && verb === 'PUT') return true;
+  if (path === '/portfolio-image' && (verb === 'POST' || verb === 'DELETE')) return true;
+  return false;
+}
+
+function showLoginScreen() {
+  if (appEl) appEl.classList.add('hidden');
+  if (authScreen) authScreen.classList.remove('hidden');
+  if (authPassword) authPassword.value = '';
 }
 
 function isAuthenticated() {
@@ -216,13 +250,24 @@ function portfolioImgTag(path, className = '') {
 
 // ── API ──
 async function apiFetch(path, options = {}) {
+  const method = options.method || 'GET';
+  const headers = {
+    'Content-Type': 'application/json',
+    ...options.headers,
+  };
+  if (needsAdminPassword(path, method)) {
+    const password = readStoredAdminPassword();
+    if (password) headers['X-Admin-Password'] = password;
+  }
   const res = await fetch(`${WORKER_BASE}${path}`, {
     ...options,
-    headers: {
-      'Content-Type': 'application/json',
-      ...options.headers,
-    },
+    headers,
   });
+  if (res.status === 401 && needsAdminPassword(path, method)) {
+    clearStoredAdminPassword();
+    clearAuthCookie();
+    showLoginScreen();
+  }
   return res;
 }
 
@@ -470,6 +515,16 @@ function applyHiddenField(item, hidden) {
 // ── Auth flow ──
 async function initAuth() {
   try {
+    const savedPassword = readStoredAdminPassword();
+    if (savedPassword) {
+      const savedResult = await verifyPassword(savedPassword);
+      if (savedResult.ok) {
+        setAuthCookie();
+        showApp();
+        return;
+      }
+      clearStoredAdminPassword();
+    }
     if (isAuthenticated()) {
       showApp();
       return;
@@ -496,6 +551,7 @@ authForm.addEventListener('submit', async (e) => {
   try {
     const result = await verifyPassword(password);
     if (result.ok) {
+      storeAdminPassword(password);
       setAuthCookie();
       authScreen.classList.add('hidden');
       showApp();
